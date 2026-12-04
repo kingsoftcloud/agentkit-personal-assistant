@@ -122,6 +122,79 @@ for (const mode of ['exit', 'error']) {
   });
 }
 
+test('首次 WM 就绪超时会重启一次 fluxbox 并继续等到就绪', async () => {
+  // 冷启动时 fluxbox 进程还在、只是没在窗口内发布 EWMH 属性；一次「慢」不应让容器 exit 1，
+  // 重启一次窗口管理器再等一轮即可恢复。
+  let fluxboxSpawns = 0;
+  const children = [];
+  const controller = createDesktopControllerWithWmProbe({
+    windowManagerReadyTimeoutMs: 80,
+    windowManagerStartAttempts: 2,
+    readWindowBindings: async () => Buffer.from('OnDesktop Mouse1 :HideMenus\n'),
+    spawn(file) { const child = fakeProcess(); children.push({ file, child }); if (file === 'fluxbox') fluxboxSpawns += 1; return child; },
+    exec: async file => ({ stdout: file === 'xprop'
+      ? (fluxboxSpawns >= 2 ? readyWindowProperties : '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001\n_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n')
+      : '' }),
+  });
+  try {
+    const session = await controller.openSession({ identity: {} });
+    assert.ok(session.sessionId, '重试后必须返回可操作桌面');
+    assert.equal(fluxboxSpawns, 2, '首次就绪超时应重启且只重启一次窗口管理器');
+    const firstFluxbox = children.find(({ file }) => file === 'fluxbox').child;
+    assert.ok(firstFluxbox.killed || firstFluxbox.exitCode !== null, '重启前必须停掉卡住的窗口管理器');
+  } finally { await controller.dispose(); }
+});
+
+test('windowManagerStartAttempts=1 时首次就绪超时直接失败，不重启窗口管理器', async () => {
+  let fluxboxSpawns = 0;
+  const controller = createDesktopControllerWithWmProbe({
+    windowManagerReadyTimeoutMs: 80,
+    windowManagerStartAttempts: 1,
+    readWindowBindings: async () => Buffer.from('OnDesktop Mouse1 :HideMenus\n'),
+    spawn(file) { if (file === 'fluxbox') fluxboxSpawns += 1; return fakeProcess(); },
+    exec: async file => ({ stdout: file === 'xprop' ? '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001\n_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n' : '' }),
+  });
+  try {
+    await assert.rejects(controller.openSession({ identity: {} }), { code: 'DESKTOP_WINDOW_MANAGER_UNAVAILABLE', status: 503 });
+    assert.equal(fluxboxSpawns, 1);
+  } finally { await controller.dispose(); }
+});
+
+test('两次都失败才抛 DESKTOP_WINDOW_MANAGER_UNAVAILABLE，并保留最后一次探针诊断', async () => {
+  let fluxboxSpawns = 0;
+  const controller = createDesktopControllerWithWmProbe({
+    windowManagerReadyTimeoutMs: 40,
+    windowManagerStartAttempts: 2,
+    readWindowBindings: async () => Buffer.from('OnDesktop Mouse1 :HideMenus\n'),
+    spawn(file) { if (file === 'fluxbox') fluxboxSpawns += 1; return fakeProcess(); },
+    exec: async file => ({ stdout: file === 'xprop' ? '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001\n_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n' : '' }),
+  });
+  try {
+    await assert.rejects(controller.ensureDisplay(), error => {
+      assert.equal(error.code, 'DESKTOP_WINDOW_MANAGER_UNAVAILABLE');
+      assert.ok(error.desktopDiagnostics.elapsedMs >= 40);
+      assert.match(error.desktopDiagnostics.lastProbe.stdout, /_NET_ACTIVE_WINDOW/);
+      return true;
+    });
+    assert.equal(fluxboxSpawns, 2, '两次都失败才判定桌面不可用');
+  } finally { await controller.dispose(); }
+});
+
+test('Xvfb 就绪窗口由 displayReadyTimeoutMs 控制', async () => {
+  const controller = createDesktopControllerWithWmProbe({
+    displayReadyTimeoutMs: 60,
+    readWindowBindings: async () => Buffer.from('OnDesktop Mouse1 :HideMenus\n'),
+    spawn: () => fakeProcess(),
+    exec: async file => {
+      if (file === 'xdpyinfo') throw Object.assign(new Error('display not ready'), { code: 'EPIPE' });
+      return { stdout: '' };
+    },
+  });
+  try {
+    await assert.rejects(controller.ensureDisplay(), { code: 'DESKTOP_DISPLAY_UNAVAILABLE' });
+  } finally { await controller.dispose(); }
+});
+
 test('窗口管理器逐字复制系统默认绑定，并使用独立 HOME 而非继承旧配置', async () => {
   const defaults = Buffer.from('# 完整系统默认值\nOnTitlebar Mouse1 :MacroCmd {Raise} {Focus} {ActivateTab}\nMod4 c :Exec xcalc\n');
   let reads = 0, launched;
