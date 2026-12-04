@@ -26,6 +26,13 @@ export const DESKTOP_CAPTURE_FPS = 15;
 export const DESKTOP_ACTIVITY_WINDOW_MS = 10_000;
 export const DESKTOP_IDLE_TIMEOUT_MS = Number(process.env.AGENTKIT_DESKTOP_IDLE_TIMEOUT_MS || 10 * 60_000);
 export const DESKTOP_IDLE_RETENTION_MS = Number(process.env.AGENTKIT_DESKTOP_IDLE_RETENTION_MS || 15 * 60_000);
+// 冷启动（首启：fontconfig/浏览器 profile/页缓存都还没预热）明显慢于稳态：
+// 实测同一镜像重启后 859ms 就 ready，首次却会在 5s 窗口外。就绪超时按稳态 3 倍以上留余量，
+// 并允许按节点规格用环境变量调整；否则「慢」会被误判成「坏」，容器 exit 1 靠 k8s 重启碰运气。
+export const DESKTOP_DISPLAY_READY_TIMEOUT_MS = Number(process.env.AGENTKIT_DESKTOP_DISPLAY_READY_TIMEOUT_MS || 15_000);
+export const DESKTOP_WM_READY_TIMEOUT_MS = Number(process.env.AGENTKIT_DESKTOP_WM_READY_TIMEOUT_MS || 15_000);
+// fluxbox 进程还活着却没发布 EWMH 属性时，重启一次再等一轮；两次都失败才算桌面不可用。
+export const DESKTOP_WM_START_ATTEMPTS = Math.max(1, Number(process.env.AGENTKIT_DESKTOP_WM_START_ATTEMPTS || 2));
 export const DESKTOP_TEXT_COALESCE_MS = 30;
 export const DESKTOP_CLIPBOARD_MAX_BYTES = 64 * 1024;
 
@@ -160,7 +167,9 @@ export function createDesktopController({
   onIdle = null,
   idleTimeoutMs = DESKTOP_IDLE_TIMEOUT_MS,
   idleRetentionMs = DESKTOP_IDLE_RETENTION_MS,
-  windowManagerReadyTimeoutMs = 5000,
+  windowManagerReadyTimeoutMs = DESKTOP_WM_READY_TIMEOUT_MS,
+  windowManagerStartAttempts = DESKTOP_WM_START_ATTEMPTS,
+  displayReadyTimeoutMs = DESKTOP_DISPLAY_READY_TIMEOUT_MS,
   applications = false,
   workspace = process.env.AGENTKIT_WORKSPACE_DIR || '/workspace',
   onLaunchBrowser = null,
@@ -378,6 +387,15 @@ export function createDesktopController({
       windowManagerFailure = Object.assign(new Error(`Fluxbox exited before desktop shutdown (${code})`), { code: 'DESKTOP_WINDOW_MANAGER_UNAVAILABLE', status: 503 });
     });
   };
+  // 冷启动时 fluxbox 可能只是「慢」而不是「坏」：进程还活着，只是没在窗口内发布 EWMH 属性。
+  // 重启一次窗口管理器再等一轮，比让容器 exit 1 再靠 k8s 碰运气重启更可控。
+  const restartWindowManagerForRetry = async () => {
+    const current = wm;
+    // 先摘掉引用：退出回调只对「当前」WM 生效，主动重启不能被记成 windowManagerFailure。
+    wm = undefined;
+    windowManagerFailure = undefined;
+    if (current && current.exitCode === null && !current.killed) await stopProcess(current);
+  };
   const spawnTerminal = (force = false) => {
     if ((!terminal && !force) || (terminalProcess && terminalProcess.exitCode === null && !terminalProcess.killed)) return;
     // Latin 使用等宽 DejaVu 主字体；中文和 emoji 由 fontconfig 使用已安装的
@@ -477,7 +495,7 @@ export function createDesktopController({
       localeState = await resolveDesktopLocale();
       environment = environmentFor(localeState.locale, localeState.source);
       spawnDisplay();
-      const deadline = now() + 5000;
+      const deadline = now() + displayReadyTimeoutMs;
       let lastError;
       while (now() < deadline) {
         // 1280x800 X11 visuals can make xdpyinfo exceed 32 KiB; the probe is
@@ -486,37 +504,47 @@ export function createDesktopController({
         catch (error) { lastError = error; await new Promise(resolve => setTimeout(resolve, 50)); }
       }
       if (now() >= deadline) throw Object.assign(new Error(`Xvfb display ${display} did not become ready`), { code: 'DESKTOP_DISPLAY_UNAVAILABLE', cause: lastError });
-      await spawnWindowManager();
-      spawnTerminal();
       // Xvfb 可连接、Fluxbox 进程存在均不能证明窗口已被 WM 接管。
       // xprop 在属性不存在时也可能 exit 0，必须检查 WINDOW 类型的非零 XID。
-      const wmDeadline = performance.now() + windowManagerReadyTimeoutMs;
-      let wmReady = false, probeError;
-      while (performance.now() < wmDeadline) {
-        if (disposed) throw Object.assign(new Error('desktop controller is disposed'), { code: 'DESKTOP_DISPOSED' });
-        if (windowManagerFailure) throw windowManagerFailure;
-        if (!wm || wm.exitCode !== null || wm.killed) break;
-        try {
-          const result = await exec('xprop', ['-display', display, '-root', '_NET_SUPPORTING_WM_CHECK', '_NET_ACTIVE_WINDOW'], {
-            env: environment, maxBuffer: 4096, timeout: Math.max(1, Math.min(500, Math.ceil(wmDeadline - performance.now()))),
-          });
-          const output = String(result.stdout);
-          lastProbe = { stdout: output.slice(-2048), stderr: String(result.stderr || '').slice(-2048) };
-          const hasWindow = name => {
-            const value = output.match(new RegExp(`^${name}\\(WINDOW\\): window id # (0x[0-9a-f]+)\\s*$`, 'im'))?.[1];
-            return value !== undefined && BigInt(value) !== 0n;
-          };
-          wmReady = hasWindow('_NET_SUPPORTING_WM_CHECK') && (!terminal || hasWindow('_NET_ACTIVE_WINDOW'));
-          if (windowManagerFailure) throw windowManagerFailure;
-          if (wmReady) break;
-        } catch (error) {
-          probeError = error;
-          lastProbe = { code: error.code, signal: error.signal || null, killed: Boolean(error.killed), message: String(error.message).slice(0, 500), stdout: String(error.stdout || '').slice(-2048), stderr: String(error.stderr || '').slice(-2048) };
+      // 冷启动超时时先重启一次 fluxbox 再等一轮：一次「慢」不应该让容器 exit 1。
+      let wmReady = false, probeError, windowManagerStartError;
+      // 调用方传入 0/NaN 时按至少一次处理，避免循环一次都不执行后抛 undefined。
+      const attempts = Math.max(1, Number(windowManagerStartAttempts) || 1);
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        await spawnWindowManager();
+        spawnTerminal();
+        probeError = undefined;
+        windowManagerStartError = undefined;
+        const wmDeadline = performance.now() + windowManagerReadyTimeoutMs;
+        while (performance.now() < wmDeadline) {
+          if (disposed) throw Object.assign(new Error('desktop controller is disposed'), { code: 'DESKTOP_DISPOSED' });
+          if (windowManagerFailure) { windowManagerStartError = windowManagerFailure; break; }
+          if (!wm || wm.exitCode !== null || wm.killed) { windowManagerStartError = windowManagerFailure; break; }
+          try {
+            const result = await exec('xprop', ['-display', display, '-root', '_NET_SUPPORTING_WM_CHECK', '_NET_ACTIVE_WINDOW'], {
+              env: environment, maxBuffer: 4096, timeout: Math.max(1, Math.min(500, Math.ceil(wmDeadline - performance.now()))),
+            });
+            const output = String(result.stdout);
+            lastProbe = { stdout: output.slice(-2048), stderr: String(result.stderr || '').slice(-2048) };
+            const hasWindow = name => {
+              const value = output.match(new RegExp(`^${name}\\(WINDOW\\): window id # (0x[0-9a-f]+)\\s*$`, 'im'))?.[1];
+              return value !== undefined && BigInt(value) !== 0n;
+            };
+            wmReady = hasWindow('_NET_SUPPORTING_WM_CHECK') && (!terminal || hasWindow('_NET_ACTIVE_WINDOW'));
+            if (wmReady) break;
+          } catch (error) {
+            probeError = error;
+            lastProbe = { code: error.code, signal: error.signal || null, killed: Boolean(error.killed), message: String(error.message).slice(0, 500), stdout: String(error.stdout || '').slice(-2048), stderr: String(error.stderr || '').slice(-2048) };
+          }
+          if (windowManagerFailure) { windowManagerStartError = windowManagerFailure; break; }
+          await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(50, wmDeadline - performance.now()))));
         }
-        if (windowManagerFailure) throw windowManagerFailure;
-        await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(50, wmDeadline - performance.now()))));
+        if (wmReady) break;
+        windowManagerStartError ||= Object.assign(new Error(`Fluxbox on ${display} did not publish a ready desktop within ${windowManagerReadyTimeoutMs}ms`), { code: 'DESKTOP_WINDOW_MANAGER_UNAVAILABLE', status: 503, cause: probeError });
+        if (attempt >= attempts || disposed) break;
+        await restartWindowManagerForRetry();
       }
-      if (!wmReady) throw Object.assign(new Error(`Fluxbox on ${display} did not publish a ready desktop within ${windowManagerReadyTimeoutMs}ms`), { code: 'DESKTOP_WINDOW_MANAGER_UNAVAILABLE', status: 503, cause: probeError });
+      if (!wmReady) throw windowManagerStartError;
       if (applications) {
         const child = trackStartupProcess('tint2', spawn('/usr/bin/tint2', ['-c', join(wmConfiguration, 'tint2rc')], { env: environment, stdio: ['ignore', 'ignore', 'pipe'] }));
         dockProcess = child;
