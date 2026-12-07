@@ -64,6 +64,36 @@ test('the control plane can confirm a removed binding and discover another runni
   assert.deepEqual(await service.configuration(), { configured: true, agentId: newId });
   assert.equal(JSON.parse(await readFile(path, 'utf8')).agentId, newId);
 });
+test('the discovered instance host carries the desktop ticket instead of the shared gateway host', async t => {
+  const storeDir = await mkdtemp(join(tmpdir(), 'pa-instance-gateway-'));
+  t.after(() => rm(storeDir, { recursive: true, force: true }));
+  const agentId = 'ar-20261206104330-21ba4c5b';
+  const endpoint = `http://${agentId}.agent-pre.kspmas.ksyun.com`;
+  const seen = [];
+  const getClient = async () => ({ action: async (name, input) => {
+    if (name === 'ListAgents') {
+      return { data: { Agents: [{ AgentId: agentId, Name: '个人助理', Status: 'RUNNING', Framework: 'personal-assistant', Endpoint: endpoint }] } };
+    }
+    if (name === 'CreateAgentApiKey') { assert.equal(input.AgentId, agentId); return { data: { ApiKey: KEY } }; }
+    throw new Error(`unexpected action ${name}`);
+  } });
+  const fetchImpl = async (url, init) => {
+    seen.push(String(url));
+    const body = JSON.parse(init.body);
+    return Response.json({ Code: 0, Data: {
+      Ticket: 't'.repeat(43), ExpiresAt: Math.floor(Date.now() / 1000) + 45,
+      AgentId: body.AgentId, BotId: body.BotId, WsPath: 'personal-assistant/desktop/ws',
+      Protocol: 'agentkit.personal-assistant.desktop.v1', LeaseId: null,
+    } });
+  };
+  // The shared gateway host is present but the host binds tickets to the
+  // instance host; the instance endpoint must win.
+  const service = createAssistantDesktop({ storeDir, fetchImpl, getClient,
+    env: { AGENTKIT_PERSONAL_ASSISTANT_GATEWAY_URL: 'https://pa-desktop-pre.agent-pre.kspmas.ksyun.com' } });
+  assert.deepEqual(await service.connect({}), { configured: true, agentId });
+  assert.equal(seen[0], `${endpoint}/IssuePersonalAssistantDesktopTicket`);
+});
+
 function harness({ env = {}, catalog = { '0.1.56': {}, '0.1.58': {} }, region = 'pre-online', agentStatus, agentApiKey, deploymentApiKey, failCreateKey = false, onStatusRead } = {}) {
   const storeDirPromise = mkdtemp(join(tmpdir(), 'pa-assistant-desktop-'));
   let created = false;
