@@ -64,7 +64,7 @@ test('the control plane can confirm a removed binding and discover another runni
   assert.deepEqual(await service.configuration(), { configured: true, agentId: newId });
   assert.equal(JSON.parse(await readFile(path, 'utf8')).agentId, newId);
 });
-test('the discovered instance host carries the desktop ticket instead of the shared gateway host', async t => {
+test('a discovered preprod instance signs desktop tickets over HTTPS and connects through the desktop gateway', async t => {
   const storeDir = await mkdtemp(join(tmpdir(), 'pa-instance-gateway-'));
   t.after(() => rm(storeDir, { recursive: true, force: true }));
   const agentId = 'ar-20261206104330-21ba4c5b';
@@ -86,12 +86,39 @@ test('the discovered instance host carries the desktop ticket instead of the sha
       Protocol: 'agentkit.personal-assistant.desktop.v1', LeaseId: null,
     } });
   };
-  // The shared gateway host is present but the host binds tickets to the
-  // instance host; the instance endpoint must win.
-  const service = createAssistantDesktop({ storeDir, fetchImpl, getClient,
-    env: { AGENTKIT_PERSONAL_ASSISTANT_GATEWAY_URL: 'https://pa-desktop-pre.agent-pre.kspmas.ksyun.com' } });
-  assert.deepEqual(await service.connect({}), { configured: true, agentId });
-  assert.equal(seen[0], `${endpoint}/IssuePersonalAssistantDesktopTicket`);
+  const options = { storeDir, fetchImpl, getClient, env: {} };
+  assert.deepEqual(await createAssistantDesktop(options).connect({}), { configured: true, agentId });
+  const ticketEndpoint = `https://${agentId}.agent-pre.kspmas.ksyun.com/IssuePersonalAssistantDesktopTicket`;
+  assert.deepEqual(seen, [ticketEndpoint]);
+
+  const ticket = await createAssistantDesktop(options).issueTicket({ agentId, botId: '__directory__', mode: 'read' });
+  assert.equal(seen.at(-1), ticketEndpoint);
+  assert.equal(ticket.wsUrl, 'wss://pa-desktop-pre.agent-pre.kspmas.ksyun.com/personal-assistant/desktop/ws');
+});
+
+test('existing preprod bindings keep their credentials when opening the desktop gateway', async t => {
+  const storeDir = await mkdtemp(join(tmpdir(), 'pa-existing-instance-gateway-'));
+  t.after(() => rm(storeDir, { recursive: true, force: true }));
+  const path = join(storeDir, 'assistant-binding.json');
+  const hostname = `${AGENT}.agent-pre.kspmas.ksyun.com`;
+  const fetchImpl = async (url, init) => {
+    assert.equal(url.href, `https://${hostname}/IssuePersonalAssistantDesktopTicket`);
+    assert.equal(init.headers.authorization, `Bearer ${KEY}`);
+    const body = JSON.parse(init.body);
+    return Response.json({ Code: 0, Data: {
+      Ticket: 't'.repeat(43), ExpiresAt: Math.floor(Date.now() / 1000) + 45,
+      AgentId: body.AgentId, BotId: body.BotId, WsPath: 'personal-assistant/desktop/ws',
+      Protocol: 'agentkit.personal-assistant.desktop.v1',
+    } });
+  };
+  for (const scheme of ['https', 'http']) {
+    const saved = { format: 'agentkit.personal-assistant-binding/v1', agentId: AGENT, apiKey: KEY, gatewayUrl: `${scheme}://${hostname}` };
+    await writeFile(path, JSON.stringify(saved));
+    const service = createAssistantDesktop({ storeDir, env: {}, fetchImpl });
+    const ticket = await service.issueTicket({ agentId: AGENT, botId: 'writer', mode: 'control' });
+    assert.equal(ticket.wsUrl, 'wss://pa-desktop-pre.agent-pre.kspmas.ksyun.com/personal-assistant/desktop/ws');
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), saved);
+  }
 });
 
 function harness({ env = {}, catalog = { '0.1.56': {}, '0.1.58': {} }, region = 'pre-online', agentStatus, agentApiKey, deploymentApiKey, failCreateKey = false, onStatusRead } = {}) {

@@ -1178,6 +1178,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
   const [binding, setBinding] = useState(null);
   const [bindingBusy, setBindingBusy] = useState('');
   const [scope, setScope] = useState(bootConfig ? { agentId: bootConfig.agentId, botId: bootConfig.botId } : null);
+  const [directoryError, setDirectoryError] = useState('');
   const [selectedBotId, setSelectedBotId] = useState(String(initialBotId || bootConfig?.botId || ''));
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -1231,6 +1232,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
   const [createError, setCreateError] = useState('');
 
   const aliveRef = useRef(true);
+  const bootGenerationRef = useRef(0);
   const previousAuthorizedRef = useRef(undefined);
   const createTimerRef = useRef(null);
   const createStartedAtRef = useRef(0);
@@ -1358,14 +1360,16 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
 
   /* ---------- 概览 / 作用域 ---------- */
 
-  const loadOverview = async ({ fallbackBots = [], primaryId = '' } = {}) => {
+  const loadOverview = async ({ fallbackBots = [], primaryId = '', isCurrent = () => true } = {}) => {
     try {
       const raw = await rpc('personal-assistant.bots.overview');
+      if (!isCurrent()) return;
       const normalized = normalizeOverview(raw, fallbackBots, primaryId);
       setOverview(normalized);
       setOverviewDegraded(normalized.degraded === true);
       writePanelCache('overview', normalized);
     } catch (failure) {
+      if (!isCurrent()) return;
       // 降级 1：用目录拼最小概览（可点、可进详情）；降级 2：保留缓存；否则空状态。
       const fallback = fallbackBots.length ? overviewFromDirectory(fallbackBots, primaryId) : null;
       if (fallback) {
@@ -1378,7 +1382,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
       }
       if (!isUnavailableFailure(failure)) setNotice(failure?.message || '暂时读不到 Bot 概览，已展示缓存数据');
     } finally {
-      setOverviewLoading(false);
+      if (isCurrent()) setOverviewLoading(false);
     }
   };
 
@@ -1422,6 +1426,9 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
 
   /** 首次装载：先回显缓存，再解析 scope 与概览；任何一步失败都落回可操作的界面。 */
   const boot = async ({ recoverOpening = true } = {}) => {
+    const generation = ++bootGenerationRef.current;
+    const isCurrent = () => aliveRef.current && generation === bootGenerationRef.current;
+    setDirectoryError('');
     // 1) 首帧已由 state 初值回显缓存；这里兜底「本次渲染之后才写入」的概览缓存（stale-while-revalidate）。
     const cachedOverview = readPanelCache('overview');
     if (cachedOverview?.value) {
@@ -1433,10 +1440,11 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
     let configValue = null;
     let configFailed = false;
     try { configValue = await rpc('personal-assistant.configuration'); } catch { configFailed = true; }
-    if (!aliveRef.current) return;
+    if (!isCurrent()) return;
     // G3.5：真实校准失败时保留缓存首帧（列表、Bot 身份都还在），只提示；不能把列表打回开通报板。
     if (configFailed && bootConfig) {
       setOverviewLoading(false);
+      setDirectoryError('暂时读不到云端状态，请稍后重试');
       setNotice('暂时读不到云端状态，先展示上次的数据');
       return;
     }
@@ -1444,6 +1452,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
     if (!configValue?.configured) {
       // 创建请求可能仍在 Host 内进行：重新挂载页面时先恢复进度，不能把进行中的实例误判成「尚未开通」。
       const resumedCreate = recoverOpening && await recoverCreateProgress();
+      if (!isCurrent()) return;
       if (resumedCreate) {
         removePanelCache('shell');
         setBinding(null);
@@ -1453,27 +1462,33 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
       // 未开通不是错误：交给开通报板（01）。desktop.status 不抛错，用它区分「没有实例」与「读不到」。
       removePanelCache('shell');
       const snapshot = await rpc('personal-assistant.desktop.status').catch(() => null);
-      if (!aliveRef.current) return;
+      if (!isCurrent()) return;
       setBinding(snapshot || { configured: false, reason: 'unavailable', candidates: [] });
       setOverview(null); setOverviewLoading(false);
       return;
     }
     setBinding(null);
-    let directory = null;
-    try { directory = await rpc('personal-assistant.bots.list'); } catch { directory = null; }
-    let directoryBots = [];
-    try { directoryBots = directory?.directoryAvailable === true ? publicBotDirectory(directory.bots) : []; } catch { directoryBots = []; }
+    let directoryBots;
+    try {
+      const directory = await rpc('personal-assistant.bots.list');
+      if (directory?.directoryAvailable !== true) throw new Error('暂时读不到助理列表，请稍后重试');
+      directoryBots = publicBotDirectory(directory.bots);
+    } catch (failure) {
+      if (!isCurrent()) return;
+      setDirectoryError(failure?.message || '暂时读不到助理列表，请稍后重试');
+      await loadOverview({ isCurrent });
+      return;
+    }
     let botId = '';
     try { botId = directoryBots.length ? resolveAssistantBotId(directoryBots, initialBotId || configValue.botId) : ''; } catch { botId = directoryBots[0]?.botId || ''; }
-    if (!aliveRef.current) return;
+    if (!isCurrent()) return;
+    if (!botId) setDirectoryError('当前没有可用的 Bot');
     const nextScope = { agentId: String(configValue.agentId || ''), botId };
     setScope(previous => previous?.agentId === nextScope.agentId && previous?.botId === nextScope.botId ? previous : nextScope);
     setSelectedBotId(previous => previous || botId);
     // 写回「已开通 + 当前 Bot」：下次重开面板首帧就能直接渲染列表，而不是停在开通报板。
     writePanelCache('shell', { configured: true, agentId: nextScope.agentId, botId });
-    await loadOverview({ fallbackBots: directoryBots, primaryId: botId });
-    if (!aliveRef.current) return;
-    if (!botId) { setOverviewLoading(false); return; }
+    await loadOverview({ fallbackBots: directoryBots, primaryId: botId, isCurrent });
   };
 
   useEffect(() => {
@@ -1506,8 +1521,9 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
 
   const openChat = (botId = '') => {
     const target = String(botId || '');
-    if (target && scope && target !== scope.botId) {
-      const nextScope = { ...scope, botId: target };
+    const agentId = config?.agentId;
+    if (target && agentId && (scope?.agentId !== agentId || scope?.botId !== target)) {
+      const nextScope = { agentId, botId: target };
       setScope(nextScope);
       setSelectedBotId(target);
       setChatSessionId('');
@@ -1860,6 +1876,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
   const localStatus = foreignGrant ? { ...connection, foreign: true } : connection;
   const dotNode = connectionDot({ h, connection: localStatus, onOpen: onDotOpen, open: localAccessOpen });
   const configured = config?.configured === true;
+  const chatReady = scope?.agentId === config?.agentId && Boolean(scope?.botId);
 
   const anyMenuOpen = historyMenuOpen || botMenuOpen || settingsModelMenuOpen || attachmentMenuOpen;
   const closeMenus = () => { setHistoryMenuOpen(false); setBotMenuOpen(false); setSettingsModelMenuOpen(false); setAttachmentMenuOpen(false); };
@@ -1951,13 +1968,13 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
     panelView === 'create' ? h('span', { className: 'pa-tag warn' }, '正在开通') : null,
     h('div', { className: 'pa-head-actions' },
       panelView === 'chat' && configured ? h('span', { className: 'pa-anchor' },
-        iconButton({ h, name: 'clock', label: '历史会话', pressed: historyMenuOpen, 'data-window-drag-recall': '', 'data-pa-history-menu': historyMenuOpen ? 'open' : 'closed', onClick: toggleHistoryMenu }),
+        iconButton({ h, name: 'clock', label: '历史会话', pressed: historyMenuOpen, 'data-window-drag-recall': '', 'data-pa-history-menu': historyMenuOpen ? 'open' : 'closed', disabled: !chatReady, onClick: toggleHistoryMenu }),
         historyMenu) : null,
       panelView === 'chat' && configured ? h('span', { className: 'pa-anchor' },
-        iconButton({ h, name: 'file', label: '云端附件', pressed: attachmentMenuOpen, 'data-window-drag-recall': '', 'data-pa-attachment-menu': attachmentMenuOpen ? 'open' : 'closed', onClick: toggleAttachmentMenu }),
+        iconButton({ h, name: 'file', label: '云端附件', pressed: attachmentMenuOpen, 'data-window-drag-recall': '', 'data-pa-attachment-menu': attachmentMenuOpen ? 'open' : 'closed', disabled: !chatReady, onClick: toggleAttachmentMenu }),
         attachmentMenu) : null,
-      panelView === 'chat' && configured ? iconButton({ h, name: 'compose', label: '新建会话', title: conversationBusy ? '请等待本轮结束后再新建会话' : '新建云端会话', 'data-window-drag-recall': '', disabled: conversationBusy || conversationState.phase === 'loading', onClick: () => conversationControlsRef.current?.createSession?.() }) : null,
-      panelView === 'chat' && configured ? panelButton({ h, label: '云电脑', variant: 'secondary', 'data-window-drag-recall': '', ariaLabel: '打开云电脑侧栏', title: '打开或重新打开云电脑侧栏', icon: icon(h, 'monitor', { size: 14 }), className: 'pa-hide-narrow', onClick: openCloudComputer }) : null,
+      panelView === 'chat' && configured ? iconButton({ h, name: 'compose', label: '新建会话', title: conversationBusy ? '请等待本轮结束后再新建会话' : '新建云端会话', 'data-window-drag-recall': '', disabled: !chatReady || conversationBusy || conversationState.phase === 'loading', onClick: () => conversationControlsRef.current?.createSession?.() }) : null,
+      panelView === 'chat' && configured ? panelButton({ h, label: '云电脑', variant: 'secondary', 'data-window-drag-recall': '', ariaLabel: '打开云电脑侧栏', title: '打开或重新打开云电脑侧栏', icon: icon(h, 'monitor', { size: 14 }), className: 'pa-hide-narrow', disabled: !chatReady, onClick: openCloudComputer }) : null,
       panelView === 'list' && configured ? panelButton({ h, label: '新建 Bot', variant: 'primary', 'data-window-drag-recall': '', icon: icon(h, 'plus', { size: 14 }), onClick: () => setCreateBot({ open: true, name: '', busy: false, error: '' }) }) : null,
       panelView === 'settings' ? panelButton({ h, label: settingsBusy === 'save' ? '保存中…' : '保存', variant: 'primary', 'data-window-drag-recall': '', disabled: Boolean(settingsBusy) || !configured || settingsInspect?.recordSource !== 'cloud' || ['submitting', 'updating', 'verifying', 'unknown'].includes(runtimeUpgrade?.status), onClick: saveSettings }) : null,
       panelView === 'create' ? panelButton({ h, label: createCollapsed ? '展开' : '收起', variant: 'ghost', size: 'sm', 'data-window-drag-recall': '', onClick: toggleCreateCollapsed }) : null,
@@ -2067,6 +2084,11 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
     }
     if (panelView === 'chat') {
       if (!configured) return renderOnboarding();
+      if (!chatReady) return h('div', { className: 'pa-body' },
+        directoryError ? h('div', { role: 'alert', className: 'pa-empty' },
+          h('strong', null, '暂时连不上个人助理'), h('span', { className: 'pa-sub' }, directoryError),
+          panelButton({ h, label: '重试', size: 'sm', onClick: () => void boot() }))
+          : h('div', { role: 'status', className: 'pa-empty' }, '正在读取助理列表…'));
       const currentBot = bots.find(bot => bot.id === (scope?.botId || selectedBotId)) || null;
       const botName = currentBot?.name || scope?.botId || '默认 Bot';
       const botSwitcher = h('span', { className: 'pa-anchor' },
