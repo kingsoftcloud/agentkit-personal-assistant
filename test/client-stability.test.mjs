@@ -730,6 +730,31 @@ test('重开面板状态一致：上次概览缓存先回显，网络恢复后�
   view.unmount();
 });
 
+test('助理目录失败时显示原因，重试重新读取目录再打开会话', async t => {
+  installPanelDom(t);
+  const view = fakeReact();
+  t.after(() => view.unmount());
+  setClientReactRuntime(view.R);
+  const agentId = 'ar-directory-retry';
+  const directoryError = '云端拒绝读取助理列表，请检查连接授权';
+  let directoryReads = 0;
+  const request = async operation => {
+    if (operation.endsWith('.configuration')) return { configured: true, agentId };
+    if (operation.endsWith('.bots.list')) {
+      if (++directoryReads === 1) throw new Error(directoryError);
+      return { directoryAvailable: true, bots: [{ botId: 'writer', displayName: '写作助理' }] };
+    }
+    return {};
+  };
+  await view.settle(PersonalAssistantShell, { request });
+  assert.ok(view.text().includes(directoryError));
+  assert.equal(view.find(node => node.type === PersonalAssistantConversation), undefined);
+  buttonsWith(view, '重试')[0].props.onClick();
+  await view.settle(PersonalAssistantShell, { request });
+  assert.equal(directoryReads, 2);
+  assert.deepEqual(view.find(node => node.type === PersonalAssistantConversation)?.props.scope, { agentId, botId: 'writer' });
+});
+
 /* --------------------- E7 面板层：Host 413 不回退浏览器 --------------------- */
 
 const clipboardTooLarge = () => Object.assign(new Error('本机剪贴板内容超过 64 KiB，无法读取'), { code: 'PERSONAL_ASSISTANT_CLIPBOARD_TOO_LARGE', status: 413 });

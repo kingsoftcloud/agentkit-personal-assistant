@@ -221,18 +221,16 @@ function gatewayForRegion(value) {
   return undefined;
 }
 
-/** The instance's own public host is the only address that may carry its
- * desktop ticket: the gateway binds the bearer key to the request host and
- * refuses a shared gateway host with "Agent host mismatch". Discovered rows
- * expose it as `Endpoint`; keep the environment gateway only for rows the
- * control plane did not annotate. */
-function instanceGateway(row) {
-  const raw = text(row?.Endpoint ?? row?.endpoint);
+/** The control plane can advertise an HTTP endpoint. The ticket request
+ * carries the instance key and must use HTTPS on that same host. */
+function instanceGateway(endpoint) {
+  const raw = text(endpoint);
   if (!raw) return undefined;
   let url;
   try { url = new URL(raw); } catch { return undefined; }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
   if (url.pathname !== '/' || url.search || url.hash) return undefined;
+  url.protocol = 'https:';
   return url.origin;
 }
 
@@ -254,7 +252,7 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     }
     if (!record(raw) || raw.format !== FORMAT || !text(raw.gatewayUrl) || !AGENT_ID.test(text(raw.agentId)) || !text(raw.apiKey))
       throw fail('ASSISTANT_BINDING_CORRUPT', '个人助理绑定无法读取，请重新连接', 500);
-    cached = { gatewayUrl: gatewayOrigin(raw.gatewayUrl), agentId: text(raw.agentId), apiKey: text(raw.apiKey), label: text(raw.label),
+    cached = { gatewayUrl: instanceGateway(raw.gatewayUrl) || gatewayOrigin(raw.gatewayUrl), agentId: text(raw.agentId), apiKey: text(raw.apiKey), label: text(raw.label),
       manifest: typeof raw.manifest === 'string' ? raw.manifest : '', updatedAt: text(raw.updatedAt) };
     cacheAt = Date.now();
     return cached;
@@ -293,6 +291,16 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     return payload.Data;
   }
 
+  function desktopWebSocketOrigin(binding) {
+    const origin = new URL(binding.gatewayUrl);
+    if (origin.hostname !== `${binding.agentId}.agent-pre.kspmas.ksyun.com`) return origin.origin;
+    // The public instance host's WebSocket route requires a console session.
+    // The preprod desktop gateway accepts the one-time ticket as its credential.
+    const configured = text(env.AGENTKIT_PERSONAL_ASSISTANT_GATEWAY_URL);
+    const desktop = configured ? new URL(gatewayOrigin(configured)) : new URL(PREPROD_GATEWAY);
+    return desktop.hostname === origin.hostname ? PREPROD_GATEWAY : desktop.origin;
+  }
+
   function publicTicket(binding, input, data) {
     const expiresAt = Number(data?.ExpiresAt);
     const remaining = expiresAt * 1000 - Date.now();
@@ -302,8 +310,8 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
       || !Number.isFinite(remaining) || remaining <= 0 || remaining > MAX_TICKET_SECONDS * 1000) {
       throw fail('ASSISTANT_TICKET_INVALID', '云网关返回的桌面授权格式错误', 502);
     }
-    const wsUrl = new URL(WS_PATH, `${binding.gatewayUrl}/`);
-    wsUrl.protocol = binding.gatewayUrl.startsWith('https:') ? 'wss:' : 'ws:';
+    const wsUrl = new URL(WS_PATH, `${desktopWebSocketOrigin(binding)}/`);
+    wsUrl.protocol = 'wss:';
     return { ticket: String(data.Ticket), expiresAt: new Date(expiresAt * 1000).toISOString(),
       agentId: input.agentId, botId: input.botId, wsUrl: wsUrl.href, protocol: PROTOCOL,
       leaseId: data.LeaseId ?? input.leaseId ?? null, readOnly: input.mode === 'read' };
@@ -450,7 +458,7 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     }
     if (!selected) return { binding: null, candidates, reason: 'needs-create' };
     // The instance host carries the ticket; the shared gateway host is rejected.
-    const gatewayUrl = instanceGateway(selected) || await environmentGateway();
+    const gatewayUrl = instanceGateway(selected.Endpoint ?? selected.endpoint) || await environmentGateway();
     const apiKey = await acquireKey(selected.AgentId, signal);
     if (!apiKey) return { binding: null, candidates, reason: 'credential-unavailable' };
     const next = { gatewayUrl, agentId: selected.AgentId, apiKey, label: text(selected.Name).slice(0, 80),
@@ -511,7 +519,7 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     if (requested && resolved.binding && requested !== resolved.binding.agentId) {
       const other = resolved.candidates.find(row => row.agentId === requested);
       if (!other) throw fail('ASSISTANT_AGENT_MISMATCH', '该实例不属于当前账号', 403);
-      const gatewayUrl = instanceGateway(other) || await environmentGateway();
+      const gatewayUrl = instanceGateway(other.endpoint) || await environmentGateway();
       const apiKey = await acquireKey(requested, signal);
       if (!apiKey) throw fail('ASSISTANT_CREDENTIAL_UNAVAILABLE', '云端暂时无法为这个实例生成连接凭证，请稍后重试', 503);
       const next = { gatewayUrl, agentId: requested, apiKey, label: text(other.name).slice(0, 80) };
