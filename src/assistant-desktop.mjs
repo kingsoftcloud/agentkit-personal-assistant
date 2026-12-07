@@ -221,6 +221,21 @@ function gatewayForRegion(value) {
   return undefined;
 }
 
+/** The instance's own public host is the only address that may carry its
+ * desktop ticket: the gateway binds the bearer key to the request host and
+ * refuses a shared gateway host with "Agent host mismatch". Discovered rows
+ * expose it as `Endpoint`; keep the environment gateway only for rows the
+ * control plane did not annotate. */
+function instanceGateway(row) {
+  const raw = text(row?.Endpoint ?? row?.endpoint);
+  if (!raw) return undefined;
+  let url;
+  try { url = new URL(raw); } catch { return undefined; }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
+  if (url.pathname !== '/' || url.search || url.hash) return undefined;
+  return url.origin;
+}
+
 export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = process.env, configuration: configurationSource, getClient, getDeploymentClient, inspectRuntime, listRuntimeModels } = {}) {
   const file = join(storeDir, 'assistant-binding.json');
   let cached, cacheAt = 0;
@@ -434,7 +449,8 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
       await disconnect();
     }
     if (!selected) return { binding: null, candidates, reason: 'needs-create' };
-    const gatewayUrl = await environmentGateway();
+    // The instance host carries the ticket; the shared gateway host is rejected.
+    const gatewayUrl = instanceGateway(selected) || await environmentGateway();
     const apiKey = await acquireKey(selected.AgentId, signal);
     if (!apiKey) return { binding: null, candidates, reason: 'credential-unavailable' };
     const next = { gatewayUrl, agentId: selected.AgentId, apiKey, label: text(selected.Name).slice(0, 80),
@@ -495,7 +511,7 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     if (requested && resolved.binding && requested !== resolved.binding.agentId) {
       const other = resolved.candidates.find(row => row.agentId === requested);
       if (!other) throw fail('ASSISTANT_AGENT_MISMATCH', '该实例不属于当前账号', 403);
-      const gatewayUrl = await environmentGateway();
+      const gatewayUrl = instanceGateway(other) || await environmentGateway();
       const apiKey = await acquireKey(requested, signal);
       if (!apiKey) throw fail('ASSISTANT_CREDENTIAL_UNAVAILABLE', '云端暂时无法为这个实例生成连接凭证，请稍后重试', 503);
       const next = { gatewayUrl, agentId: requested, apiKey, label: text(other.name).slice(0, 80) };
