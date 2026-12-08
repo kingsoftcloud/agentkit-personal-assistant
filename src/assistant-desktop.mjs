@@ -293,6 +293,7 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
 
   function desktopWebSocketOrigin(binding) {
     const origin = new URL(binding.gatewayUrl);
+    if (origin.hostname === `${binding.agentId}.agent.kspmas.ksyun.com`) return ONLINE_GATEWAY;
     if (origin.hostname !== `${binding.agentId}.agent-pre.kspmas.ksyun.com`) return origin.origin;
     // The public instance host's WebSocket route requires a console session.
     // The preprod desktop gateway accepts the one-time ticket as its credential.
