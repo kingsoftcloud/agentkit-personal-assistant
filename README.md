@@ -2,6 +2,8 @@
 
 `@kingsoftcloud/agentkit-personal-assistant` 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的个人助理插件。可以与云端 Bot 对话、操作专属云电脑，也可以在本机独立会话中使用 DSH 原生 Computer Use。
 
+通过插件新开通的云端个人助理默认为私有，仅创建者可见。重新连接、修改设置或升级运行时会保留已有助理的可见性。
+
 ## 操作本机
 
 在 macOS 或 Windows 的本机 DSH 中启用「自动电脑操作」，配置可用模型。打开「个人助理 → 对话 → 操作本机」，指定目标应用和任务，按 DSH 提示确认应用权限。首次使用时可能还需要在系统设置中授权。可在输入栏停止任务，或在 DSH 插件设置中管理应用权限。

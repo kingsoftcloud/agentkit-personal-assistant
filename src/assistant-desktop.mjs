@@ -576,7 +576,11 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
       ManagedRuntimeConfig: { RuntimeName: 'personal-assistant', RuntimeVersion: version, Manifest: manifest },
       Resource: { Cpu: 1, Memory: 4 }, Scaling: { MinReplicas: 1, MaxReplicas: 1 },
       Storage: { MountPath: '/data', SizeGi: 20 }, Network: { EnablePublicAccess: true, EnableVpcAccess: false },
-      Advanced: { EnableObservability: false, EnvironmentVariables: [{ Key: 'OPENAI_BASE_URL', Value: text(values?.modelBaseUrl) || 'https://kspmas.ksyun.com/v1' }] },
+      Advanced: {
+        IsPrivate: true,
+        EnableObservability: false,
+        EnvironmentVariables: [{ Key: 'OPENAI_BASE_URL', Value: text(values?.modelBaseUrl) || 'https://kspmas.ksyun.com/v1' }],
+      },
       InstanceId: randomUUID(),
     };
     // 创建必须走产品化动作：Host 通用 client 的动作白名单里没有 CreateAgent，

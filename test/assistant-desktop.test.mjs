@@ -203,11 +203,13 @@ test('实例已失败时结束开通等待，不把失败误报成仍在创建',
   await result;
 });
 
-test('创建个人助理使用最新运行时和独立的默认模型', async () => {
+test('新建个人助理默认私有，使用最新运行时和独立的默认模型', async () => {
   const harnessValue = harness();
   const storeDir = await harnessValue.storeDirPromise;
   const service = createAssistantDesktop({ ...harnessValue.options, storeDir });
   assert.deepEqual(await service.create({}), { configured: true, agentId: AGENT });
+  assert.equal(harnessValue.request.Advanced.IsPrivate, true);
+  assert.equal(harnessValue.request.Advanced.EnableObservability, false);
   assert.equal(harnessValue.request.ManagedRuntimeConfig.RuntimeVersion, '0.1.58');
   assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /version: 0\.1\.58/u);
   assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /model: deepseek-v4\.1-flash-1214/u);

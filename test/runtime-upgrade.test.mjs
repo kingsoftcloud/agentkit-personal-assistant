@@ -41,12 +41,12 @@ test('changed catalog digest refuses a write; uncertain submission is never auto
  await assert.rejects(createRuntimeUpgrade(options).start(input),{code:'UPGRADE_BUSY'});
  assert.equal(writes,1);
 }));
-test('upgrade uses the complete cloud manifest without requiring a local copy', async () => fixture(async root => {
+test('upgrade uses the cloud manifest and leaves an existing shared assistant’s visibility unchanged', async () => fixture(async root => {
  const manifest='name: assistant-test\nframework: personal-assistant\nartifact_type: ManagedRuntime\nmodel: model-a\nprompt: keep my prompt\nruntime:\n  name: personal-assistant\n  version: 0.1.60\ncustom:\n  preserved: true\n';
  await writeFile(join(root,'assistant-binding.json'),JSON.stringify({format:'agentkit.personal-assistant-binding/v1',agentId:'ar-test',apiKey:'key',gatewayUrl:'https://gateway.example'}));
  let submitted, versions = { '0.1.45': { image } };
  const service=createAssistantDesktop({storeDir:root,env:{},getDeploymentClient:async()=>({
-  forAgent:()=>({get:async()=>({data:{Basic:{Name:'assistant-test'},Deployment:{RuntimeConfig:{Version:'0.1.60',ImageDigest:image},ManagedRuntimeConfig:{Manifest:manifest}}}}),update:async payload=>{submitted=payload}}),
+  forAgent:()=>({get:async()=>({data:{Basic:{Name:'assistant-test'},Advanced:{IsPrivate:false},Deployment:{RuntimeConfig:{Version:'0.1.60',ImageDigest:image},ManagedRuntimeConfig:{Manifest:manifest}}}}),update:async payload=>{submitted=payload}}),
   getBootstrapConfig:async()=>({Data:{Configs:{'runtime.catalog':{'personal-assistant':{versions}}}}}),
  })});
  assert.equal((await service.settings()).recordSource,'cloud');
@@ -57,6 +57,7 @@ test('upgrade uses the complete cloud manifest without requiring a local copy', 
  const parsed=parse(submitted.ManagedRuntimeConfig.Manifest);
  assert.equal(parsed.runtime.version,'0.1.61'); assert.equal(parsed.prompt,'keep my prompt'); assert.equal(parsed.custom.preserved,true);
  assert.equal(submitted.EnvironmentVariablePatch,undefined);
+ assert.equal(submitted.Advanced?.IsPrivate,undefined);
 }));
 
 test('a slow cloud settings read cannot recreate a disconnected binding', async () => fixture(async root => {
