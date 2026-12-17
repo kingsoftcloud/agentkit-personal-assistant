@@ -134,6 +134,18 @@ export function apply(ctx, config = {}) {
     // 本地 Host 只鉴权和转发，云端会话不可退回本机 Session Controller。
     ctx.effect(() => registerPersonalAssistantHostGateway(ctx, config), 'personal-assistant:gateway');
   }
+  // The local preset never runs in a cloud assistant. DSH owns the driver, consent and lifetime.
+  if (env.AGENTKIT_PERSONAL_ASSISTANT_SERVE !== '1' && ['darwin', 'win32'].includes(process.platform)) {
+    ctx.inject?.(['agentPresets', 'cuaPrograms'], scope => {
+      scope.effect(async function* () {
+        yield await scope.agentPresets.register({
+          id: 'pa-local-computer', name: '个人助理 · 操作本机',
+          description: '使用 DSH 自动电脑操作，应用访问由本机授权。',
+          plugins: [{ name: '@kingsoftcloud/agentkit-personal-assistant/local-computer' }],
+        });
+      }, 'personal-assistant.local-computer');
+    });
+  }
   if (env.AGENTKIT_PERSONAL_ASSISTANT_SERVE === '1') {
     if (!runtime.turnBridge.available) throw Object.assign(new Error('Cloud Personal Assistant requires the DSH Session Controller'), { code: 'DSH_SESSION_CONTROLLER_UNAVAILABLE' });
     const serve = async () => {

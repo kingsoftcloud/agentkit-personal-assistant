@@ -29,11 +29,11 @@ export function connectionStateOf(connection) {
   return authorized ? 'authorized' : 'connected';
 }
 
-export const CONNECTION_COPY = Object.freeze({ authorized: '本机已授权', connected: '本机未授权', offline: '本机未连接', pending: '本机已授权 · 离线', foreign: '当前助理未授权' });
+export const CONNECTION_COPY = Object.freeze({ authorized: '目录已授权', connected: '目录未授权', offline: '目录未连接', pending: '目录已授权 · 离线', foreign: '当前助理未获目录授权' });
 const CONNECTION_TITLE = Object.freeze({
-  authorized: '本机已授权，点击查看授权范围或取消授权',
+  authorized: '本机目录已授权，点击查看授权范围或取消授权',
   connected: '本机可连接，点击选择授权目录',
-  offline: '本机未连接，点击重新检查连接',
+  offline: '本机目录服务未连接，点击重新检查连接',
   pending: '授权已保存，等待本机连接',
   foreign: '现有目录授权属于其他助理',
 });

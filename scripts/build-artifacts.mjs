@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 const exec = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const output = resolve(process.env.PA_ARTIFACT_OUTPUT || join(root, 'dist', 'artifacts'));
-if (Number(process.versions.node.split('.')[0]) !== 22) throw new Error(`artifact build requires Node 22, got ${process.versions.node}`);
+// The existing Computer image builder uses Node 22. DSH rc.2 runs on Node 24.
+if (![22, 24].includes(Number(process.versions.node.split('.')[0]))) throw new Error(`artifact build requires Node 22 or 24, got ${process.versions.node}`);
 
 async function hash(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex');

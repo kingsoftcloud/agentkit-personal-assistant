@@ -5,17 +5,17 @@ import { restrictPersonalAssistantToolScope } from '../src/bot-tool-scope.mjs';
 
 const policy = patch => ({ mode: 'allowlist', allow: ['bot_memory_search', 'bot_memory_save'], deny: [], requireApproval: [], ...patch });
 function scope(getPolicy, approval, timeoutMs) {
-  let guard; const handlers = new Map();
-  const tools = { restrict() {}, guard(value) { guard = value; } };
+  let guard, view; const handlers = new Map();
+  const tools = { restrict() {}, setHosts(value) { view = value; }, guard(value) { guard = value; } };
   const agent = { ctx: { get: name => name === 'tools' ? tools : name === 'approval' ? approval : undefined, on: (name, callback) => handlers.set(name, callback) } };
   restrictPersonalAssistantToolScope(agent, 'writer', { getPolicy, approvalTimeoutMs: timeoutMs });
+  view.include({ getAll: () => ['bot_memory_search', 'bot_memory_save', 'cloud_bash', 'bash'].map(name => ({ name })) });
   return {
     agent,
     guard: execution => guard(execution),
     pre: (execution, next = async () => ({ kind: 'allow' })) => handlers.get('tools/pre-execute')(execution, next),
     result: execution => handlers.get('tools/result')(execution),
-    filter: () => handlers.get('system-prompt/assemble')({}, {}, async () => ({ tools: ['bot_memory_search', 'bot_memory_save', 'cloud_bash', 'bash'].map(name => ({ name })) })),
-    filterMissingTools: () => handlers.get('system-prompt/assemble')({}, {}, async () => ({ sections: ['unchanged'] })),
+    visible: () => view.getAll().map(tool => tool.name),
   };
 }
 const execution = (patch = {}) => ({ name: 'bot_memory_save', token: Symbol('server-owned-execution'), callId: 'same-model-call-id', signal: new AbortController().signal, ...patch });
@@ -33,16 +33,11 @@ test('伪造调用即使跳过 pre-execute 也被最终 guard 拒绝，并按每
   let current = policy({ deny: ['bot_memory_save'] });
   const h = scope(() => current);
   assert.match(h.guard(execution()), /^BOT_TOOL_POLICY_DENIED:/u);
-  assert.deepEqual((await h.filter()).tools.map(row => row.name), ['bot_memory_search']);
+  assert.deepEqual(h.visible(), ['bot_memory_search']);
   current = policy({ mode: 'denylist', deny: ['bot_memory_search'] });
   assert.match(h.guard(execution({ name: 'bot_memory_search' })), /^BOT_TOOL_POLICY_DENIED:/u);
   assert.equal(h.guard(execution()), undefined);
-});
-
-test('兼容 DSH 0.2.2：提示词 waterfall 尚未提供 tools 时保持原结果', async () => {
-  const h = scope(() => policy());
-  const result = await h.filterMissingTools();
-  assert.deepEqual(result, { sections: ['unchanged'] });
+  assert.deepEqual(h.visible(), ['bot_memory_save', 'cloud_bash']);
 });
 
 test('requireApproval 缺服务/无答复者/拒绝/异常都 fail-closed，并提供可操作错误', async () => {
@@ -99,4 +94,15 @@ test('批准超时/调用取消及时失败，迟到的 allowed-once 不会补�
   assert.match(h.guard(exec), /^BOT_TOOL_APPROVAL_REQUIRED:/u);
   const abort = new AbortController(); const waiting = requestBotToolApproval({ agent: h.agent, execution: execution({ signal: abort.signal }), approval: { request: () => new Promise(() => {}) } });
   abort.abort(); assert.equal((await waiting).code, 'BOT_TOOL_APPROVAL_CANCELLED');
+});
+
+test('云电脑批量操作的单次审批告知步数，拒绝后不能执行，也不暴露输入内容', async () => {
+  let reason;
+  const h = scope(() => policy({ allow: ['cloud_computer'], requireApproval: ['cloud_computer'] }),
+    { request: async req => { reason = req.reason; return 'rejected'; } });
+  const call = execution({ name: 'cloud_computer', arguments: { action: 'batch', steps: [{ action: 'type', text: 'private value' }, { action: 'key', key: 'Tab' }] } });
+  assert.equal((await h.pre(call)).kind, 'deny');
+  assert.match(reason, /2 步/);
+  assert.doesNotMatch(reason, /private value/);
+  assert.match(h.guard(call), /BOT_TOOL_APPROVAL_REQUIRED/);
 });

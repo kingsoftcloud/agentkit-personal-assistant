@@ -203,22 +203,23 @@ test('实例已失败时结束开通等待，不把失败误报成仍在创建',
   await result;
 });
 
-test('创建个人助理跟随 catalog 最新版本，而不是使用已下架的旧版本', async () => {
+test('创建个人助理使用最新运行时和独立的默认模型', async () => {
   const harnessValue = harness();
   const storeDir = await harnessValue.storeDirPromise;
   const service = createAssistantDesktop({ ...harnessValue.options, storeDir });
   assert.deepEqual(await service.create({}), { configured: true, agentId: AGENT });
   assert.equal(harnessValue.request.ManagedRuntimeConfig.RuntimeVersion, '0.1.58');
   assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /version: 0\.1\.58/u);
-  assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /model: gateway-model/u);
+  assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /model: deepseek-v4\.1-flash-1214/u);
 });
 
-test('显式运行时版本仍优先于 catalog 自动选择', async () => {
-  const harnessValue = harness({ env: { AGENTKIT_PERSONAL_ASSISTANT_RUNTIME_VERSION: '0.1.42' } });
+test('显式配置可以覆盖个人助理的默认运行时和模型', async () => {
+  const harnessValue = harness({ env: { AGENTKIT_PERSONAL_ASSISTANT_RUNTIME_VERSION: '0.1.42', AGENTKIT_PERSONAL_ASSISTANT_MODEL: 'custom-model' } });
   const storeDir = await harnessValue.storeDirPromise;
   const service = createAssistantDesktop({ ...harnessValue.options, storeDir });
   assert.deepEqual(await service.create({}), { configured: true, agentId: AGENT });
   assert.equal(harnessValue.request.ManagedRuntimeConfig.RuntimeVersion, '0.1.42');
+  assert.match(harnessValue.request.ManagedRuntimeConfig.Manifest, /model: custom-model/u);
 });
 
 test('线上区域自动绑定线上 PA 网关，不再误报未配置', async () => {

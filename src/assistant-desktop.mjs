@@ -32,6 +32,7 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
 const MAX_ENV_VALUE = 4096;
 const MAX_ENV_VARIABLES = 64;
 const MAX_MANIFEST_BYTES = 16 * 1024;
+const DEFAULT_MODEL = 'deepseek-v4.1-flash-1214';
 const DEFAULT_PROMPT = '请用中文完成用户任务。只使用提供的云电脑工具，不得假装已经执行。';
 const PREPROD_GATEWAY = 'https://pa-desktop-pre.agent-pre.kspmas.ksyun.com';
 const ONLINE_GATEWAY = 'https://pa-desktop.agent.kspmas.ksyun.com';
@@ -561,8 +562,8 @@ export function createAssistantDesktop({ storeDir, fetchImpl = fetch, env = proc
     const version = await resolveCreateRuntimeVersion({ env, configurationSource, getDeploymentClient, signal });
     const source = typeof configurationSource === 'function' ? configurationSource() : configurationSource;
     const { values } = await (await source)?.resolve() || {};
-    const model = text(env.AGENTKIT_PERSONAL_ASSISTANT_MODEL) || text(values?.modelName);
-    if (!MODEL_NAME.test(model)) throw fail('ASSISTANT_CREATE_MODEL_REQUIRED', '请先在 Studio 的模型设置中选择个人助理默认模型', 409);
+    const model = text(env.AGENTKIT_PERSONAL_ASSISTANT_MODEL) || DEFAULT_MODEL;
+    if (!MODEL_NAME.test(model)) throw fail('ASSISTANT_CREATE_MODEL_REQUIRED', '个人助理默认模型名称无效，请检查 AGENTKIT_PERSONAL_ASSISTANT_MODEL', 409);
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const name = `personal-assistant-${stamp}-${randomUUID().slice(0, 10)}`;
     // Keep the declaration Host writes, so later settings edits can rebuild

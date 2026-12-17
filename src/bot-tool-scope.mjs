@@ -3,12 +3,20 @@ import { personalAssistantToolDecision, policyDenial, policyReason, requestBotTo
 /** PA 的唯一工具边界：继承层过滤 + own-layer 服务端守卫 + scoped 模型呈现过滤。 */
 export function restrictPersonalAssistantToolScope(agent, botId, { getPolicy = () => ({ mode: 'allowlist', allow: [], deny: [], requireApproval: [] }), approvalTimeoutMs = 30_000 } = {}) {
   const tools = agent?.ctx?.get?.('tools');
-  if (typeof tools?.restrict !== 'function' || typeof tools?.guard !== 'function' || typeof agent.ctx.on !== 'function') {
+  if (typeof tools?.restrict !== 'function' || typeof tools?.setHosts !== 'function' || typeof tools?.guard !== 'function' || typeof agent.ctx.on !== 'function') {
     throw Object.assign(new Error('Personal Assistant requires scoped tool restrictions and guards'), { code: 'PERSONAL_ASSISTANT_TOOL_SCOPE_UNAVAILABLE', status: 503 });
   }
   const granted = new Set();
   const decide = name => { try { return personalAssistantToolDecision(getPolicy(), name); } catch { return { allowed: false, code: 'BOT_TOOL_POLICY_INVALID' }; } };
   tools.restrict({ allow: [] });
+  // rc.2 takes the step's tool snapshot before system-prompt/assemble. Same-Agent
+  // registrations (including native CUA) bypass restrict(), so filter at lookup.
+  let root;
+  tools.setHosts({
+    include(source) { root = source; return () => { root = undefined; }; },
+    get(name, scope) { return decide(name).allowed ? root.get(name, scope) : undefined; },
+    getAll(scope) { return root.getAll(scope).filter(tool => decide(tool.name).allowed); },
+  });
   agent.ctx.on('tools/pre-execute', async (execution, next) => {
     const decision = decide(execution.name);
     if (!decision.allowed) return policyDenial(decision.code);
@@ -35,11 +43,6 @@ export function restrictPersonalAssistantToolScope(agent, botId, { getPolicy = (
   agent.ctx.on('tools/result', execution => { granted.delete(execution.token); });
   agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const result = await next();
-    // DSH 0.2.2 runs this waterfall before the core SystemPrompt service
-    // attaches the collected tool schemas.  A listener must therefore keep
-    // the presentation intact when `tools` is not present yet; the scoped
-    // registry restriction and execution guard still enforce the policy.
-    if (!Array.isArray(result?.tools)) return result;
-    return { ...result, tools: result.tools.filter(tool => decide(tool.name).allowed) };
+    return { ...result, sections: result.sections.filter(section => section.name !== 'computer-use:dsh-cua') };
   });
 }

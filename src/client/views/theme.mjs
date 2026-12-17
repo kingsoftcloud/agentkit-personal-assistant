@@ -235,6 +235,15 @@ button.pa-row:hover,a.pa-row:hover,.pa-row.click:hover{background:var(--pa-hover
 .pa-note{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;color:var(--pa-ink-2)}
 .pa-note.danger{color:var(--pa-danger)}
 .pa-note.ok{color:var(--pa-ok)}
+@container (max-width:760px){
+  .pa-head-actions{gap:4px}
+  .pa-head-actions .pa-chip .pa-hide-narrow{display:none}
+}
+@container (max-width:660px){
+  .pa[data-panel-view='chat']>.pa-head{height:auto;flex-wrap:wrap;padding-block:6px;row-gap:4px}
+  .pa[data-panel-view='chat'] .pa-head-actions{flex:1 0 100%}
+  .pa[data-panel-view='chat'] .pa-head-sep{margin-left:auto}
+}
 @container (max-width:620px){
   .pa-hide-mid{display:none}
   .pa-tiles{grid-template-columns:1fr}
@@ -246,6 +255,11 @@ button.pa-row:hover,a.pa-row:hover,.pa-row.click:hover{background:var(--pa-hover
 @container (max-width:500px){
   .pa-hide-narrow{display:none}
   .pa-head{gap:4px;padding:0 12px}
+  .pa-head-actions .pa-btn{padding-inline:9px}
+}
+@container (max-width:370px){
+  .pa-head-actions .pa-btn svg,.pa-head-sep{display:none}
+  .pa-head-actions{gap:2px}
 }`;
 
 const chat = `
