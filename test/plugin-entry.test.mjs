@@ -36,7 +36,7 @@ test('client adapter requires an explicit gateway', async () => {
 test('host bridge admits a turn through the public DSH Session Controller', async () => {
   const calls = [];
   const promptSections = [];
-  const agent = { ctx: { on() {}, get(name) { return name === 'systemPrompt' ? { section: section => promptSections.push(section) } : name === 'tools' ? { restrict: filter => assert.deepEqual(filter, { allow: [] }), guard() {} } : undefined; } } };
+  const agent = { ctx: { on() {}, get(name) { return name === 'systemPrompt' ? { section: section => promptSections.push(section) } : name === 'tools' ? { restrict: filter => assert.deepEqual(filter, { allow: [] }), setHosts() {}, guard() {} } : undefined; } } };
   const controller = {
     async projections() { return undefined; },
     async create(request) { calls.push({ op: 'create', request }); },
@@ -202,7 +202,7 @@ test('a live directory grant enables only the named local tool and never overrid
   for (const deny of [[], ['assistant_local_read']]) {
     let guard, granted = false;
     const definitions = [];
-    const tools = { restrict() {}, guard(value) { guard = value; }, register(value) { definitions.push(value); } };
+    const tools = { restrict() {}, setHosts() {}, guard(value) { guard = value; }, register(value) { definitions.push(value); } };
     const agent = { ctx: { on() {}, get: name => name === 'tools' ? tools : name === 'systemPrompt' ? { section() {} } : undefined } };
     const controller = { projections: async () => undefined, create: async () => {}, resolveAgent: async () => ({agent}), prompt: async () => ({accepted:true}) };
     const runtime = createRuntime({ sessionController: controller }, { bots: [{botId:'default',systemPromptRevision:'v1',toolPolicy:{mode:'allowlist',allow:[],deny,requireApproval:[]}}] });

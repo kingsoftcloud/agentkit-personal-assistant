@@ -135,16 +135,9 @@ export function createComputerToolset({
     return response?.released === true;
   }
 
-  async function action(name, args = {}, execution = {}) {
-    if (!ACTIONS.has(name)) throw new TypeError(`Unsupported computer action: ${name}`);
-    const lease = await ensureLease(execution?.taskId, execution?.signal);
-    const request = createActionRequest({
-      ...identity,
-      taskId: lease.taskId,
-      leaseId: lease.leaseId,
-      action: name,
-      args,
-    });
+  // A desktop sequence must never reacquire a lease in the middle of a gesture.
+  async function withLease(execution, run) {
+    const lease = await ensureLease(execution.taskId, execution.signal);
     const cancellation = new AbortController();
     const signal = execution.signal ? AbortSignal.any([execution.signal, cancellation.signal]) : cancellation.signal;
     let renewing = false, heartbeat;
@@ -164,7 +157,13 @@ export function createComputerToolset({
         void renew().catch(error => cancellation.abort(error)).finally(() => { renewing = false; });
       }, Math.max(50, Math.min(20_000, Math.floor(leaseTtlMs / 3))));
       heartbeat.unref?.();
-      return await broker.action(request, { signal });
+      return await run((name, args = {}) => {
+        signal.throwIfAborted();
+        if (disposed) throw new Error('COMPUTER_TOOLSET_DISPOSED');
+        if (!ACTIONS.has(name)) throw new TypeError(`Unsupported computer action: ${name}`);
+        const request = createActionRequest({ ...identity, taskId: lease.taskId, leaseId: lease.leaseId, action: name, args });
+        return broker.action(request, { signal });
+      });
     }
     catch (error) {
       // 旧租约已被用户接管或撤销。只清缓存，不重放可能已经执行的动作。
@@ -174,8 +173,10 @@ export function createComputerToolset({
     finally { clearInterval(heartbeat); cancellation.abort(new Error('COMPUTER_ACTION_FINISHED')); }
   }
 
+  const action = (name, args, execution = {}) => withLease(execution, send => send(name, args));
+
   const definitions = [
-    createDesktopTool({ action, agent }),
+    createDesktopTool({ withLease, agent }),
     createWorkspaceTool({ action }),
     actionDefinition('cloud_browser_open', 'Open a public URL in the dedicated Cloud Computer browser.', { url: { type: 'string' } }, ['url'], 'open', action, args => ({ url: bounded(args.url, 'url', 4096) })),
     actionDefinition('cloud_browser_snapshot', 'Read bounded text and links from the current Cloud Computer page.', {}, [], 'snapshot', action),

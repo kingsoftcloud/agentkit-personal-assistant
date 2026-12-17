@@ -36,8 +36,10 @@ export async function requestBotToolApproval({ agent, execution, approval, timeo
   const timeout = new Promise(resolve => { timer = setTimeout(() => { deadline.abort(); resolve('timeout'); }, timeoutMs); });
   let onAbort;
   const cancelled = execution.signal ? new Promise(resolve => { onAbort = () => resolve('cancelled'); execution.signal.addEventListener('abort', onAbort, { once: true }); }) : undefined;
+  const steps = execution.name === 'cloud_computer' && execution.arguments?.action === 'batch' ? execution.arguments.steps : undefined;
+  const scope = Array.isArray(steps) ? `本次将按顺序执行 ${steps.length} 步云电脑操作。` : '';
   const request = Promise.resolve().then(() => approval.request({ agent: execution.agent || agent, toolName: execution.name,
-    callId: execution.callId, reason: '此 Bot 的 requireApproval 要求当前工具调用获得一次性批准。', signal })).catch(() => 'unavailable');
+    callId: execution.callId, reason: scope + '此 Bot 的 requireApproval 要求当前工具调用获得一次性批准。', signal })).catch(() => 'unavailable');
   let outcome;
   try { outcome = await Promise.race([request, timeout, ...(cancelled ? [cancelled] : [])]); }
   finally { clearTimeout(timer); if (onAbort) execution.signal.removeEventListener('abort', onAbort); }

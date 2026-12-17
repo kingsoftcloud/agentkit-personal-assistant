@@ -10,4 +10,10 @@ consumers.
 
 The standalone boundary is checked by
 `scripts/check-standalone-boundary.mjs`. DSH compatibility is tested against
-the pinned `0.2.2-rc.1` public Session Controller and Connection contracts.
+the pinned `0.3.0-rc.2` public Session Controller and Connection contracts.
+
+The local panel creates a separate `pa-local-computer` Session using the
+Host's public preset, Session and conversation services. DSH supplies
+`cua_run_code`, the native driver and app consent. Cloud Bot sessions use
+their own tool policy and the Computer Broker even when CUA is enabled on
+the same Host. Cloud deployments do not register the local preset.

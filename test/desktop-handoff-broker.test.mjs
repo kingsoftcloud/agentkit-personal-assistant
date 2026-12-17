@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
+import { createComputerBrokerClient, createHttpComputerBrokerTransport } from '../src/computer-broker.mjs';
+import { createComputerToolset } from '../src/cloud-computer-tools.mjs';
 import { createComputerAgentServer, runComputerAgentDaemon } from '../runtime/computer-agentd.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -34,7 +36,7 @@ async function fixture(t, { browserFactory, onInput, executorFactory, desktopMod
   }) });
   service.listen(); await once(service.server, 'listening'); t.after(() => service.close());
   const post = async (path, body = {}, options = {}) => { const response = await fetch(`http://127.0.0.1:${service.server.address().port}/broker/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 'u', assistantId: 'a', computerId: 'c', botId: 'bot', taskId: 'human', ...body }), ...options }); return { status: response.status, value: await response.json() }; };
-  return { post, sessions, inputs, clipboard };
+  return { post, sessions, inputs, clipboard, baseUrl: `http://127.0.0.1:${service.server.address().port}` };
 }
 
 test('human control requires a signed control grant; read/forged/replayed grants never acquire', async t => {
@@ -251,4 +253,26 @@ test('无其他请求时租约到期仍取消命令，不依赖客户端保活',
   await execution.began;
   const result = await job; assert.equal(result.status, 409); assert.equal(result.value.error, 'COMPUTER_LEASE_REVOKED'); assert.equal(result.value.outcomeUnknown, true);
   await execution.aborted;
+});
+
+test('多步工具经真实 Broker 遇到用户接管，停止输入、不重放也不再取窗口', { timeout: 5000 }, async t => {
+  const { promise: started, resolve: entered } = Promise.withResolvers();
+  const { promise: wait, resolve: proceed } = Promise.withResolvers();
+  const { post, inputs, baseUrl } = await fixture(t, { onInput: async () => { entered(); await wait; } });
+  const client = createComputerBrokerClient({ transport: createHttpComputerBrokerTransport({ baseUrl }) });
+  const actions = [];
+  const broker = { ...client, action: (request, opts) => { actions.push(request.action); return client.action(request, opts); } };
+  const tools = createComputerToolset({ broker, userId: 'u', assistantId: 'a', botId: 'bot', computerId: 'c' });
+  t.after(() => tools.dispose());
+  const pending = tools.execute('cloud_computer', { action: 'batch', steps: [
+    { action: 'type', text: 'Lin' }, { action: 'key', key: 'Enter' }, { action: 'windows' },
+  ] });
+  await started;
+  try {
+    const human = (await post('desktop/session', { mode: 'observe', controlPermit: permit() })).value;
+    assert.equal((await post('desktop/control/acquire', { sessionId: human.sessionId, controlEpoch: 0 })).status, 200);
+  } finally { proceed(); }
+  await assert.rejects(pending, { code: 'COMPUTER_USER_CONTROLLED' });
+  assert.equal(inputs.length, 1);
+  assert.deepEqual(actions, ['desktop.input']);
 });

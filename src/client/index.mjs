@@ -5,6 +5,7 @@
 import { renderBotsList } from './views/bots-list.mjs';
 import { renderBotDetail } from './views/bot-detail.mjs';
 import { renderSettings } from './views/settings.mjs';
+import { LocalConversation, useLocalComputer } from './local-computer.mjs';
 import { renderLocalAccess } from './views/local-access.mjs';
 import { AssistantNativeRightbar, createAssistantWorkbench } from './native-workbench.mjs';
 import { renderCreateProgress } from './views/create-progress.mjs';
@@ -898,13 +899,24 @@ export function PersonalAssistantHome({ request, nativeWorkbench, sessionSurface
 }
 
 /** PA owns a main surface; ordinary DSH conversations keep their own chrome and input. */
-export function PersonalAssistantWorkspace({ request, workbenchSource, pickDirectory } = {}) {
+export function PersonalAssistantWorkspace({ request, workbenchSource, pickDirectory, localSessions, SessionProvider, renderSlot } = {}) {
   const R = clientReact || globalThis.React;
   if (!R) return '个人助理页面尚未就绪';
   const { createElement: h, useSyncExternalStore } = R;
   const workbench = useSyncExternalStore(workbenchSource.subscribe, workbenchSource.getSnapshot, workbenchSource.getSnapshot);
+  const localComputer = useLocalComputer(R, localSessions, SessionProvider, renderSlot);
+  const localPanel = localComputer?.conversation && h('section', { className: 'pa', 'data-pa-local-computer': '' },
+    themeStyle(h),
+    h('header', { className: 'pa-head', 'data-window-drag': '' },
+      panelButton({ h, label: '返回个人助理', 'data-window-drag-recall': '', onClick: localComputer.closeLocal }),
+      h('span', { className: 'pa-title' }, '操作本机'),
+      h('span', { className: 'pa-cap pa-hide-narrow' }, '独立会话 · 使用本机 DSH 的模型和应用授权')),
+    localComputer.failure ? h('div', { className: 'pa-row', role: 'alert' }, localComputer.failure) : null,
+    localComputer.conversation);
+
+  // Keep the cloud draft, attachments and running turn mounted during a local task.
   return h('section', { className: 'pa-workspace', 'data-personal-assistant-workspace': true },
-    h(PersonalAssistantShell, { request, nativeWorkbench: workbench, pickDirectory }));
+    h(PersonalAssistantShell, { request, nativeWorkbench: workbench, pickDirectory, localComputer }), localPanel);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1135,7 +1147,7 @@ function useModelCatalog({ useEffect, useState }, { request, agentId, botId, ref
   return state?.key === key ? state : { status: key ? 'loading' : 'idle', models: [] };
 }
 
-export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory, initialBotId = '' } = {}) {
+export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory, localComputer, initialBotId = '' } = {}) {
   const R = clientReact || globalThis.React;
   if (!R) return '个人助理页面尚未就绪，请重新打开';
   const { createElement: h, useCallback, useEffect, useMemo, useRef, useState } = R;
@@ -1974,7 +1986,10 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
         iconButton({ h, name: 'file', label: '云端附件', pressed: attachmentMenuOpen, 'data-window-drag-recall': '', 'data-pa-attachment-menu': attachmentMenuOpen ? 'open' : 'closed', disabled: !chatReady, onClick: toggleAttachmentMenu }),
         attachmentMenu) : null,
       panelView === 'chat' && configured ? iconButton({ h, name: 'compose', label: '新建会话', title: conversationBusy ? '请等待本轮结束后再新建会话' : '新建云端会话', 'data-window-drag-recall': '', disabled: !chatReady || conversationBusy || conversationState.phase === 'loading', onClick: () => conversationControlsRef.current?.createSession?.() }) : null,
-      panelView === 'chat' && configured ? panelButton({ h, label: '云电脑', variant: 'secondary', 'data-window-drag-recall': '', ariaLabel: '打开云电脑侧栏', title: '打开或重新打开云电脑侧栏', icon: icon(h, 'monitor', { size: 14 }), className: 'pa-hide-narrow', disabled: !chatReady, onClick: openCloudComputer }) : null,
+      localComputer && panelView === 'chat' ? panelButton({ h, label: '操作本机', busy: localComputer.opening, busyLabel: '连接中…',
+        title: '在独立会话中操作这台电脑，由 DSH 请求应用授权', icon: icon(h, 'laptop', { size: 14 }),
+        'data-window-drag-recall': '', onClick: localComputer.openLocal }) : null,
+      panelView === 'chat' && configured ? panelButton({ h, label: '云电脑', variant: 'secondary', 'data-window-drag-recall': '', ariaLabel: '打开云电脑侧栏', title: '打开或重新打开云电脑侧栏', icon: icon(h, 'monitor', { size: 14 }), disabled: !chatReady, onClick: openCloudComputer }) : null,
       panelView === 'list' && configured ? panelButton({ h, label: '新建 Bot', variant: 'primary', 'data-window-drag-recall': '', icon: icon(h, 'plus', { size: 14 }), onClick: () => setCreateBot({ open: true, name: '', busy: false, error: '' }) }) : null,
       panelView === 'settings' ? panelButton({ h, label: settingsBusy === 'save' ? '保存中…' : '保存', variant: 'primary', 'data-window-drag-recall': '', disabled: Boolean(settingsBusy) || !configured || settingsInspect?.recordSource !== 'cloud' || ['submitting', 'updating', 'verifying', 'unknown'].includes(runtimeUpgrade?.status), onClick: saveSettings }) : null,
       panelView === 'create' ? panelButton({ h, label: createCollapsed ? '展开' : '收起', variant: 'ghost', size: 'sm', 'data-window-drag-recall': '', onClick: toggleCreateCollapsed }) : null,
@@ -1989,7 +2004,7 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
         h('span', { className: 'pa-hero-ic' }, icon(h, 'spark', { size: 26 })),
         h('div', null, h('h1', null, guidance.title), h('p', { className: 'pa-lede' }, guidance.detail)),
         h('div', { className: 'pa-group', style: { width: '100%' } },
-          [['monitor', '一台常驻云端的电脑', '助理在上面执行任务，关掉窗口也会继续'], ['chat', '多个 Bot 共用一台云电脑', '每个 Bot 有独立的模型、记忆与能力'], ['laptop', '本机授权随时可撤销', '需要时才让助理操作这台电脑']].map(([name, title, detail]) =>
+          [['monitor', '一台常驻云端的电脑', '助理在上面执行任务，关掉窗口也会继续'], ['chat', '多个 Bot 共用一台云电脑', '每个 Bot 有独立的模型、记忆与能力'], ['laptop', '本机目录授权随时可撤销', '只向云端助理开放你选定的文件夹']].map(([name, title, detail]) =>
             h('div', { key: name, className: 'pa-row compact' }, h('span', { className: 'pa-row-icon' }, icon(h, name)), h('span', { className: 'pa-grow' }, h('span', { className: 'pa-strong', style: { display: 'block' } }, title), h('span', { className: 'pa-cap', style: { display: 'block' } }, detail))))),
         h('div', { className: 'pa-actions' },
           guidance.actions.map(action => panelButton({
@@ -2168,9 +2183,13 @@ export function PersonalAssistantShell({ request, nativeWorkbench, pickDirectory
   });
 
   const showToast = Boolean(notice) && !(panelView === 'chat' && !configured) && !(panelView === 'create');
-  return h('section', { 'data-personal-assistant-shell': 'true', 'data-panel-view': panelView, className: 'pa' },
+  return h('section', {
+    'data-personal-assistant-shell': 'true', 'data-panel-view': panelView, className: 'pa',
+    style: localComputer?.conversation ? { display: 'none' } : undefined,
+  },
     themeStyle(h),
     renderHeader(),
+    localComputer?.failure ? h('div', { className: 'pa-row', role: 'alert' }, localComputer.failure) : null,
     h('div', {
       'data-pa-body': 'true', className: 'pa-body', 'data-dim': localAccessOpen ? 'true' : 'false',
       // 开通页没有页签，不挂 tabpanel 角色。
@@ -2545,9 +2564,19 @@ export function apply(ctx) {
     setWorkbench(native);
     return () => { setWorkbench(null); native.dispose(); };
   }), 'personal-assistant: native sidebar');
+  let sessions;
+  const localSessions = ctx.connection.isLoopback ? () => sessions : undefined;
+  if (localSessions) scope(() => ctx.inject(['sessions'], sub => {
+    sessions = sub.sessions;
+    return () => { sessions = undefined; };
+  }), 'personal-assistant: local sessions');
   scope(() => ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main', key: PERSONAL_ASSISTANT_PANEL_ID, inject: () => ({ request, workbenchSource, pickDirectory }),
+    name: 'main', key: PERSONAL_ASSISTANT_PANEL_ID, inject: () => ({ request, workbenchSource, pickDirectory, localSessions }),
+    ...(localSessions ? { children: { 'pa.local.conversation': { kind: 'single', scope: 'session' } } } : {}),
   }, PersonalAssistantWorkspace)), 'personal-assistant: workspace');
+  if (localSessions) scope(() => ctx.slots.inject('pa.local.conversation', () => ctx.slots.register({
+    name: 'pa.local.conversation',
+  }, LocalConversation)), 'personal-assistant: local conversation');
   scope(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist', id: PERSONAL_ASSISTANT_PANEL_ID, order: 90, label: '个人助理',
   }, PersonalAssistantPanelIcon)), 'personal-assistant: sidebar row');

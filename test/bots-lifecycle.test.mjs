@@ -17,7 +17,7 @@ async function eventually(read) { const until = performance.now() + 3000; while 
 function nativeController() {
   const records = new Map(), calls = [];
   return { records, calls, async projections({ sessionId }) { return records.has(sessionId) ? {} : null; },
-    async create({ sessionId }) { const sections = [], contexts = []; records.set(sessionId, { sections, contexts, events: [], agent: { ctx: { on() {}, get: name => name === 'tools' ? { restrict: value => assert.deepEqual(value, { allow: [] }), guard() {}, register() {} } : ({ section: value => sections.push(value), context: value => contexts.push(value) }) } } }); },
+    async create({ sessionId }) { const sections = [], contexts = []; records.set(sessionId, { sections, contexts, events: [], agent: { ctx: { on() {}, get: name => name === 'tools' ? { restrict: value => assert.deepEqual(value, { allow: [] }), setHosts() {}, guard() {}, register() {} } : ({ section: value => sections.push(value), context: value => contexts.push(value) }) } } }); },
     async resolveAgent(id) { return { agent: records.get(id).agent }; },
     async inspect(id) { return { events: records.get(id)?.events || [] }; },
     async prompt({ sessionId, content }) { const record = records.get(sessionId); calls.push({ sessionId, input: content[0].text,
