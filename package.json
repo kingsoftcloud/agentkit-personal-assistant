@@ -1,6 +1,6 @@
 {
   "name": "@kingsoftcloud/agentkit-personal-assistant",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Standalone personal assistant DSH plugin with multi-Bot profiles and an explicit Cloud Computer Broker boundary.",
   "homepage": "https://github.com/kingsoftcloud/agentkit-personal-assistant",
   "repository": {
@@ -14,7 +14,7 @@
   "type": "module",
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": "0.3.0-rc.2"
+    "dsh": "0.4.0-rc.1"
   },
   "exports": {
     ".": "./src/index.mjs",
