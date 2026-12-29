@@ -10,7 +10,7 @@ consumers.
 
 The standalone boundary is checked by
 `scripts/check-standalone-boundary.mjs`. DSH compatibility is tested against
-the pinned `0.3.0-rc.2` public Session Controller and Connection contracts.
+the pinned `0.4.0-rc.1` public Session Controller and Connection contracts.
 
 The local panel creates a separate `pa-local-computer` Session using the
 Host's public preset, Session and conversation services. DSH supplies
